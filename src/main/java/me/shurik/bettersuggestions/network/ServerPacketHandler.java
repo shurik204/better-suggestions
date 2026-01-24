@@ -8,8 +8,10 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.entity.Entity;
 import net.minecraft.server.network.ServerPlayerEntity;
 
+import static net.minecraft.command.DefaultPermissions.MODERATORS;
+
 public class ServerPacketHandler {
-    private static boolean hasPermissions(ServerPlayerEntity player) { return !ModConstants.CONFIG.server.requireOpToRequestData || player.hasPermissionLevel(1); }
+    private static boolean hasPermissions(ServerPlayerEntity player) { return !ModConstants.CONFIG.server.requireOpToRequestData || player.getPermissions().hasPermission(MODERATORS); }
     public static void init() {
         // One of the registrations is likely unnecessary
         PayloadTypeRegistry.playS2C().register(ModPresenceBeaconPacket.ID, ModPresenceBeaconPacket.CODEC);
@@ -32,7 +34,7 @@ public class ServerPacketHandler {
         ServerPlayerEntity player = context.player();
         if (hasPermissions(player)) {
             int entityId = packet.entityId();
-            Entity entity = player.getWorld().getEntityById(entityId);
+            Entity entity = player.getEntityWorld().getEntityById(entityId);
             if (entity != null) {
                 ServerPacketSender.sendEntityCommandTagsResponse(player, entityId, entity.getCommandTags());
             }
@@ -43,7 +45,7 @@ public class ServerPacketHandler {
         ServerPlayerEntity player = context.player();
         if (hasPermissions(player)) {
             int entityId = packet.entityId();
-            Entity entity = player.getWorld().getEntityById(entityId);
+            Entity entity = player.getEntityWorld().getEntityById(entityId);
             if (entity != null) {
                 ServerPacketSender.sendEntityScoresResponse(player, entityId, Scoreboards.getScores(entity.getNameForScoreboard()));
             }
