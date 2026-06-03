@@ -4,19 +4,17 @@ import com.mojang.brigadier.LiteralMessage;
 import com.mojang.brigadier.Message;
 import com.mojang.brigadier.context.StringRange;
 import com.mojang.brigadier.suggestion.Suggestion;
-import me.shurik.bettersuggestions.client.access.ClientEntityDataAccessor;
+import me.shurik.bettersuggestions.client.Client;
 import me.shurik.bettersuggestions.client.access.CustomSuggestionAccessor;
 import me.shurik.bettersuggestions.client.utils.ClientUtils;
 import me.shurik.bettersuggestions.utils.RegistryUtils;
-import net.minecraft.client.font.TextRenderer;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.screen.ChatInputSuggestor;
-import net.minecraft.client.gui.screen.ChatInputSuggestor.SuggestionWindow;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.util.math.Rect2i;
-import net.minecraft.entity.Entity;
-import net.minecraft.registry.Registries;
-import net.minecraft.text.Text;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.CommandSuggestions;
+import net.minecraft.client.renderer.Rect2i;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.Entity;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.*;
@@ -40,47 +38,39 @@ import static me.shurik.bettersuggestions.ModConstants.CONFIG;
  * Sort suggestions
  */
 @Debug(export = true)
-@Mixin(value = SuggestionWindow.class, priority = 1001)
+@Mixin(targets = "net.minecraft.client.gui.components.CommandSuggestions$SuggestionsList", priority = 1001)
 //                                                1001 - fix incompatibility with Figura mod
 public class SuggestionWindowMixin {
-    @Shadow @Final ChatInputSuggestor field_21615;
+    @Shadow @Final CommandSuggestions this$0;
     @Unique
     private static final LiteralMessage PLACEHOLDER_MESSAGE = new LiteralMessage("PLACEHOLDER");
 
-    @Shadow private int inWindowIndex;
+    @Shadow private int offset;
 
-    @Shadow @Final private Rect2i area;
+    @Shadow @Final private Rect2i rect;
 
-    @Shadow @Final private List<Suggestion> suggestions;
+    @Shadow @Final private List<Suggestion> suggestionList;
 
-    @Shadow private int selection;
+    @Shadow private int current;
 
-    @Shadow private boolean completed;
-
-    @Unique private TextRenderer suggestions$textRenderer;
+    
+    @Unique private Font suggestions$textRenderer;
     @Unique private boolean suggestions$renderShiftTooltip;
 
     @Unique private boolean isMouseCompletion;
 
     @Inject(at = @At("TAIL"), method = "<init>")
-    void init(ChatInputSuggestor suggestor, int x, int y, int width, List<Suggestion> suggestions, boolean narrateFirstSuggestion, CallbackInfo info) {
-        ChatInputSuggestorAccessorMixin suggestorAccessor = (ChatInputSuggestorAccessorMixin) suggestor;
-        this.suggestions$textRenderer = suggestorAccessor.getTextRenderer();
+    void init(CommandSuggestions commandSuggestions, int x, int y, int width, List<Suggestion> suggestions, boolean narrateFirstSuggestion, CallbackInfo info) {
+        ChatInputSuggestorAccessorMixin suggestorAccessor = (ChatInputSuggestorAccessorMixin) this.this$0;
+        this.suggestions$textRenderer = suggestorAccessor.getFont();
 
         // TODO: add color customization for chat and cmd block input
         // suggestor.owner instanceof ChatScreen and suggestor.owner instanceof AbstractCommandBlockScreen
-        // if (suggestorAccessor.getOwner() instanceof ChatScreen) {
-        //     this.color = 0x00FFFF;
-        // } else if (suggestorAccessor.getOwner() instanceof AbstractCommandBlockScreen) {
-        //     this.color = 0x00FF00;
-        // } else {
-        //     this.color = 0xFFFFFF;
-        // }
 
         // Try modifying the suggestions list
         try {
             // https://stackoverflow.com/questions/8364856/how-to-test-if-a-list-extends-object-is-an-unmodifablelist
-            this.suggestions.addAll(Collections.emptyList());
+            this.suggestionList.addAll(Collections.emptyList());
         } catch (UnsupportedOperationException e) {
             // Silently exit if the list is unmodifiable
             return;
@@ -89,10 +79,10 @@ public class SuggestionWindowMixin {
         ArrayList<Suggestion> prioritizedSuggestions = new ArrayList<>();
         ArrayList<Suggestion> otherSuggestions = new ArrayList<>();
 
-        int inputLength = suggestorAccessor.getTextField().getText().length();
+        int inputLength = suggestorAccessor.getTextField().getValue().length();
 
         Entity crosshairTarget = ClientUtils.getCrosshairTargetEntity();
-        String crosshairTargetUuid = crosshairTarget != null ? crosshairTarget.getUuidAsString() : null;
+        String crosshairTargetUuid = crosshairTarget != null ? crosshairTarget.getStringUUID() : null;
 
         // Sort all entity UUIDs to be displayed first
         for (Suggestion suggestion : suggestions) {
@@ -108,12 +98,19 @@ public class SuggestionWindowMixin {
             else if (customSuggestion.isEntitySuggestion()) {
 
                 // If the crosshair target exists and is the same as the suggestion, put it as first
-                if (crosshairTargetUuid != null && crosshairTargetUuid.equals(customSuggestion.getOriginalText())) {
+                if (crosshairTargetUuid != null && crosshairTargetUuid.equals(customSuggestion.better_suggestions$getOriginalText())) {
                     prioritizedSuggestions.add(0, suggestion);
 
                     // Suggest entity selector if enabled
                     if (CONFIG.entitySuggestions.suggestEntitySelector) {
-                        String selector = String.format("@e[type=%s,limit=1,sort=nearest]", RegistryUtils.getName(Registries.ENTITY_TYPE, crosshairTarget.getType()));
+                        // 26.1.2+ added @n selector, which is equivalent to @e[limit=1,sort=nearest].
+                        // Strip the vanilla "minecraft:" namespace since it is implied when parsing;
+                        // leave modded namespaces untouched.
+                        String typeName = RegistryUtils.getName(BuiltInRegistries.ENTITY_TYPE, crosshairTarget.getType());
+                        if (typeName.startsWith("minecraft:")) {
+                            typeName = typeName.substring("minecraft:".length());
+                        }
+                        String selector = String.format("@n[type=%s]", typeName);
                         StringRange stringRange = new StringRange(suggestion.getRange().getStart(), suggestion.getRange().getStart() + selector.length());
                         prioritizedSuggestions.add(1, new Suggestion(stringRange, selector));
                     }
@@ -125,9 +122,9 @@ public class SuggestionWindowMixin {
             }
         }
 
-        this.suggestions.clear();
-        this.suggestions.addAll(prioritizedSuggestions);
-        this.suggestions.addAll(otherSuggestions);
+        this.suggestionList.clear();
+        this.suggestionList.addAll(prioritizedSuggestions);
+        this.suggestionList.addAll(otherSuggestions);
         select(0);
     }
 
@@ -136,30 +133,32 @@ public class SuggestionWindowMixin {
     private CustomSuggestionAccessor customCurrentSuggestion;
 
     // HEAD
-    @Inject(method = "render", at = @At("HEAD"))
-    void renderPrepare(DrawContext context, int mouseX, int mouseY, CallbackInfo info) {
+    @Inject(method = "extractRenderState", at = @At("HEAD"))
+    void renderPrepare(GuiGraphicsExtractor context, int mouseX, int mouseY, CallbackInfo info) {
         suggestions$renderShiftTooltip = true;
         customCurrentSuggestion = null;
+        // Clear the previous frame's highlight; renderFinish will set a new one if applicable.
+        Client.clearHighlightedEntity();
     }
 
-    // Suggestion suggestion = this.suggestions.get(renderIndex + this.inWindowIndex);
-    @ModifyVariable(at = @At(value = "STORE"), method = "render", ordinal = 0)
+    // Suggestion suggestion = this.suggestionList.get(renderIndex + this.offset);
+    @ModifyVariable(at = @At(value = "STORE"), method = "extractRenderState", ordinal = 0)
     public Suggestion captureSuggestion(Suggestion suggestion) {
         customCurrentSuggestion = (CustomSuggestionAccessor) suggestion;
         return suggestion;
     }
 
-    // context.drawTextWithShadow(ChatInputSuggestor.this.textRenderer, suggestion.getText() ...
-    @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/DrawContext;drawTextWithShadow(Lnet/minecraft/client/font/TextRenderer;Ljava/lang/String;III)V", ordinal = 0))
-    void drawFormattedTextWithShadow(DrawContext context, TextRenderer textRenderer, String __, int x, int y, int color) {
+    // context.text(font, suggestion.getText(), ...)
+    @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;text(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V", ordinal = 0))
+    void drawFormattedTextWithShadow(GuiGraphicsExtractor context, Font font, String __, int x, int y, int color) {
         assert customCurrentSuggestion != null;
-        // Draw as multiline tooltip instead
-        context.drawTextWithShadow(textRenderer, customCurrentSuggestion.getFormattedText(), x, y, color);
+        // Draw formatted text instead
+        context.text(font, customCurrentSuggestion.getFormattedText(), x, y, color);
     }
 
     //                                                                           \/
-    // if (renderTooltip && (message = this.suggestions.get(this.selection).getTooltip()) != null) ...
-    @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/suggestion/Suggestion;getTooltip()Lcom/mojang/brigadier/Message;", ordinal = 0, remap = false))
+    // if (renderTooltip && (message = this.suggestionList.get(this.current).getTooltip()) != null) ...
+    @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/suggestion/Suggestion;getTooltip()Lcom/mojang/brigadier/Message;", ordinal = 0, remap = false))
     Message ifBlockTooltipManipulation(Suggestion suggestion) {
         // If there's custom tooltip, return placeholder to make sure the if block succeeds
         if (!((CustomSuggestionAccessor) suggestion).getMultilineTooltip().isEmpty()) {
@@ -170,21 +169,21 @@ public class SuggestionWindowMixin {
         }
     }
 
-    // context.drawTooltip(ChatInputSuggestor.this.textRenderer, Texts.toText(message), mouseX, mouseY);
-    @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/DrawContext;drawTooltip(Lnet/minecraft/client/font/TextRenderer;Lnet/minecraft/text/Text;II)V"))
-    void renderMouseTooltip(DrawContext context, TextRenderer textRenderer, Text text, int x, int y) {
+    // context.setTooltipForNextFrame(font, ComponentUtils.fromMessage(message), mouseX, mouseY);
+    @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;setTooltipForNextFrame(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;II)V"))
+    void renderMouseTooltip(GuiGraphicsExtractor context, Font font, Component text, int x, int y) {
         // Render custom tooltip
-        CustomSuggestionAccessor customSuggestion = (CustomSuggestionAccessor)this.suggestions.get(this.selection);
-        List<Text> tooltip = customSuggestion.getMultilineTooltip();
+        CustomSuggestionAccessor customSuggestion = (CustomSuggestionAccessor)this.suggestionList.get(this.current);
+        List<Component> tooltip = customSuggestion.getMultilineTooltip();
         if (tooltip != null) {
-            context.drawTooltip(textRenderer, tooltip, x, y);
+            context.setComponentTooltipForNextFrame(font, tooltip, x, y);
         }
         suggestions$renderShiftTooltip = false;
     }
 
-    @Inject(method = "render", at = @At("TAIL"))
-    void renderFinish(DrawContext context, int mouseX, int mouseY, CallbackInfo info) {
-        CustomSuggestionAccessor customSuggestion = (CustomSuggestionAccessor)this.suggestions.get(this.selection);
+    @Inject(method = "extractRenderState", at = @At("TAIL"))
+    void renderFinish(GuiGraphicsExtractor context, int mouseX, int mouseY, CallbackInfo info) {
+        CustomSuggestionAccessor customSuggestion = (CustomSuggestionAccessor)this.suggestionList.get(this.current);
 
 //        if (customSuggestion.isBlockPosSuggestion()) {
 //            SpecialRendererQueue.addBlock(customSuggestion.getBlockPos());
@@ -193,47 +192,47 @@ public class SuggestionWindowMixin {
 //        }
 
         // Render shift tooltip
-        if (suggestions$renderShiftTooltip && Screen.hasShiftDown()) {
-            List<Text> tooltip = customSuggestion.getMultilineTooltip();
+
+        if (suggestions$renderShiftTooltip && (ClientUtils.isKeyPressed(GLFW.GLFW_KEY_LEFT_SHIFT) || ClientUtils.isKeyPressed(GLFW.GLFW_KEY_RIGHT_SHIFT))) {
+            List<Component> tooltip = customSuggestion.getMultilineTooltip();
             if (tooltip != null) {
                 //                                                                                                             get suggestion index in for loop
-                context.drawTooltip(suggestions$textRenderer, tooltip, this.area.getX() - 5, this.area.getY() + (12 * (this.selection - this.inWindowIndex)) - 10 * (tooltip.size() - 1) - 1);
+                context.setComponentTooltipForNextFrame(suggestions$textRenderer, tooltip, this.rect.getX() - 5, this.rect.getY() + (12 * (this.current - this.offset)) - 10 * (tooltip.size() - 1) - 1);
             }
         }
 
         // Highlight entity from selected suggestion
         if (customSuggestion.isEntitySuggestion()) {
-            Entity entity = customSuggestion.getEntity();
+            Entity entity = customSuggestion.better_suggestions$getEntity();
             if (entity != null) {
-                ((ClientEntityDataAccessor)entity).setHighlighted(true);
+                Client.setHighlightedEntity(entity);
             }
         }
     }
 
     //public boolean keyPressed(int keyCode, int scanCode, int modifiers)
     @Inject(method = "keyPressed", at=@At("HEAD"), cancellable = true)
-    void keyPressed(int keyCode, int scanCode, int modifiers, CallbackInfoReturnable<Boolean> info) {
+    void keyPressed(net.minecraft.client.input.KeyEvent event, CallbackInfoReturnable<Boolean> info) {
+        int keyCode = event.key(); int modifiers = event.modifiers();
         if (keyCode == GLFW.GLFW_KEY_UP && modifiers == 2) {
             // Don't forget the minus sign | Wrap around                                      Don't overscroll
-            this.scroll(-(this.selection == 0 ? 1 : (this.selection - CONFIG.maxSuggestionsShown < 0 ? this.selection : CONFIG.maxSuggestionsShown)));
-            this.completed = false;
-            info.setReturnValue(true);
+            this.cycle(-(this.current == 0 ? 1 : (this.current - CONFIG.maxSuggestionsShown < 0 ? this.current : CONFIG.maxSuggestionsShown)));
+                        info.setReturnValue(true);
         }
         if (keyCode == GLFW.GLFW_KEY_DOWN && modifiers == 2) {
             //                               Wrap around                                      Don't overscroll
-            this.scroll(this.selection == this.suggestions.size() - 1 ? 1 : (this.selection + CONFIG.maxSuggestionsShown >= this.suggestions.size() ? this.suggestions.size() - this.selection - 1 : CONFIG.maxSuggestionsShown));
-            this.completed = false;
-            info.setReturnValue(true);
+            this.cycle(this.current == this.suggestionList.size() - 1 ? 1 : (this.current + CONFIG.maxSuggestionsShown >= this.suggestionList.size() ? this.suggestionList.size() - this.current - 1 : CONFIG.maxSuggestionsShown));
+                        info.setReturnValue(true);
         }
     }
 
-    @Inject(method = "mouseClicked", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screen/ChatInputSuggestor$SuggestionWindow;select(I)V", ordinal = 0, shift = At.Shift.AFTER))
+    @Inject(method = "mouseClicked", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/components/CommandSuggestions$SuggestionsList;select(I)V", ordinal = 0, shift = At.Shift.AFTER))
     private void markMouseClickCompletion(CallbackInfoReturnable<Boolean> cir) {
         this.isMouseCompletion = true;
     }
 
     @SuppressWarnings("unchecked")
-    @Redirect(method = "complete", at = @At(value = "INVOKE", target = "Ljava/util/List;get(I)Ljava/lang/Object;", ordinal = 0))
+    @Redirect(method = "useSuggestion", at = @At(value = "INVOKE", target = "Ljava/util/List;get(I)Ljava/lang/Object;", ordinal = 0))
     private <E> E modifySuggestionIfNeeded(List<E> list, int index) {
         if (this.isMouseCompletion && CONFIG.addWhitespaceOnMouseCompletion && list.get(index) instanceof Suggestion suggestion) {
             return (E) new Suggestion(
@@ -244,9 +243,9 @@ public class SuggestionWindowMixin {
         return list.get(index);
     }
 
-    @Inject(method = "complete", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/suggestion/Suggestion;apply(Ljava/lang/String;)Ljava/lang/String;", ordinal = 0, shift = At.Shift.AFTER, remap = false))
+    @Inject(method = "useSuggestion", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/suggestion/Suggestion;apply(Ljava/lang/String;)Ljava/lang/String;", ordinal = 0, shift = At.Shift.AFTER, remap = false))
     private void removeCompletingSuggestionFlag(CallbackInfo ci) {
-        this.field_21615.completingSuggestions = !this.isMouseCompletion;
+        // keepSuggestions no longer accessible
         this.isMouseCompletion = false;
     }
 
@@ -254,5 +253,5 @@ public class SuggestionWindowMixin {
     public void select(int index) {}
 
     @Shadow
-    public void scroll(int offset) {}
+    public void cycle(int offset) {}
 }
